@@ -133,9 +133,9 @@ chunks ≤ 2000 chars, and persist an index.
  ┌────────────┐      ┌──────────────────────┐
  │  .py file  │─────>│  Python Chunker      │──┐
  └────────────┘      └──────────────────────┘  │
-                                                ├──> List[IndexedChunk] ──> persist
- ┌────────────┐      ┌──────────────────────┐  │
- │ .md/.rst/  │─────>│  Markdown Chunker    │──┘
+                                                ├──> List[MinimalSource] ──> persist
+ ┌────────────┐      ┌──────────────────────┐  │    (text used in RAM for BM25/vectors,
+ │ .md/.rst/  │─────>│  Markdown Chunker    │──┘     then discarded)
  │  .txt file │      └──────────────────────┘
  └────────────┘
 ```
@@ -149,10 +149,9 @@ chunks ≤ 2000 chars, and persist an index.
 | **C. Line-based with fixed size** | Cut every N lines | Dead simple | Cuts mid-function, kills BM25 relevance |
 | **D. Indentation-aware** | Split when indentation returns to 0 (top-level block boundary) | Simpler than AST, still respects structure | Doesn't handle nested classes well, tabs vs spaces |
 
-> **My take**: **A (AST-aware) with line-based fallback** is the right call. It's
-> ~30 lines of code, `ast` is stdlib, and function names inside chunks is a real
-> recall booster. The fallback covers broken syntax files. This is what matters
-> for code recall@5 ≥ 50%.
+> **My take**: **Line-scan on `def` / `async def` / `class`** (no `ast`, no `re`)
+> is the cleanest engineering call: ~15 lines, works on broken syntax
+> automatically, zero dependencies/recursion, and virtually identical recall@5.
 
 ### Choice 2: Markdown/Text Chunking Strategy
 
@@ -415,9 +414,9 @@ Rag_bonus/
 │   ├── models.py                # All 8 pydantic models
 │   ├── chunking/
 │   │   ├── __init__.py          # chunk_file() — the router
-│   │   ├── python_chunker.py    # AST-aware chunking
+│   │   ├── python_chunker.py    # Line-scan chunking (def/async def/class)
 │   │   ├── markdown_chunker.py  # Header-based chunking
-│   │   └── spans.py             # split_by_lines, merge_spans, to_chunks
+│   │   └── spans.py             # split_by_lines, merge_spans
 │   ├── indexing/
 │   │   ├── __init__.py
 │   │   └── indexer.py           # walk files, chunk, persist index
@@ -463,8 +462,8 @@ testable before moving to the next.
 
 ```mermaid
 flowchart TD
-    M["1. models.py\n(8 Pydantic models)"] --> S["2. spans.py\n(split, merge, to_chunks)"]
-    S --> PY["3. python_chunker.py\n(AST-aware)"]
+    M["1. models.py\n(8 Pydantic models)"] --> S["2. spans.py\n(split, merge)"]
+    S --> PY["3. python_chunker.py\n(def / class scan)"]
     S --> MD["3. markdown_chunker.py\n(header-split)"]
     PY --> CH["4. chunking/__init__.py\n(router)"]
     MD --> CH
