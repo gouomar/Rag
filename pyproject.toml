@@ -1,0 +1,26 @@
+[project]
+name = "rag-against-the-machine"
+version = "0.1.0"
+description = "A small retrieval-augmented generation project for codebases."
+requires-python = ">=3.10"
+dependencies = [
+    "fire>=0.5",
+    "pydantic>=2.0",
+    "rank-bm25>=0.2.2",
+    "tqdm>=4.66",
+    "transformers>=4.45",
+    "torch>=2.4",
+]
+
+[dependency-groups]
+dev = [
+    "flake8>=7.0",
+    "mypy>=1.11",
+]
+
+[tool.mypy]
+ignore_missing_imports = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
