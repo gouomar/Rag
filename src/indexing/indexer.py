@@ -28,7 +28,10 @@ def find_source_files(raw_directory: Path) -> Iterator[Path]:
     indexing. Returned paths stay relative when raw_directory is relative.
     """
     for path in raw_directory.rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in _SUPPORTED_EXTENSIONS:
+        if (
+            not path.is_file()
+            or path.suffix.lower() not in _SUPPORTED_EXTENSIONS
+        ):
             continue
         try:
             if path.stat().st_size <= _MAX_FILE_SIZE:
@@ -69,7 +72,9 @@ def save_index(
     """Save source locations and BM25 data in matching order."""
     processed_directory.mkdir(parents=True, exist_ok=True)
 
-    with (processed_directory / "index.json").open("w", encoding="utf-8") as file:
+    with (processed_directory / "index.json").open(
+        "w", encoding="utf-8"
+    ) as file:
         json.dump([source.model_dump() for source in sources], file, indent=2)
 
     with (processed_directory / "bm25.pkl").open("wb") as file:
@@ -81,7 +86,9 @@ def load_index(
 ) -> Tuple[List[MinimalSource], Optional[BM25Okapi]]:
     """Load the source locations and matching BM25 data."""
     with (processed_directory / "index.json").open(encoding="utf-8") as file:
-        sources = [MinimalSource.model_validate(item) for item in json.load(file)]
+        sources = [
+            MinimalSource.model_validate(item) for item in json.load(file)
+        ]
 
     with (processed_directory / "bm25.pkl").open("rb") as file:
         bm25 = pickle.load(file)
