@@ -8,8 +8,6 @@ from rank_bm25 import BM25Okapi
 from src.models import MinimalSource
 
 
-
-
 def tokenize(text: str) -> List[str]:
     """Split words and identifiers, keeping both parts and joined names."""
     tokens: List[str] = []
@@ -22,6 +20,8 @@ def tokenize(text: str) -> List[str]:
         if len(parts) > 1:
             tokens.append(word.lower())
     return tokens
+
+
 # NOTES: tokenize("AsyncLLMEngine")
 #
 # 1. findall   -> grab letter/digit runs      ['AsyncLLMEngine']
@@ -72,5 +72,7 @@ def search_bm25(
         return []
 
     scores = bm25.get_scores(tokens)
-    ranked = sorted(range(len(scores)), key=lambda index: scores[index], reverse=True)
+    ranked = sorted(
+        range(len(scores)), key=lambda index: scores[index], reverse=True
+    )
     return [sources[index] for index in ranked[:k] if scores[index] > 0]
