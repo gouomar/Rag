@@ -21,6 +21,30 @@ _SUPPORTED_EXTENSIONS = (".py", ".md", ".rst", ".txt")
 _MAX_FILE_SIZE = 5 * 1024 * 1024
 
 
+def _markdown_heading_contexts(
+    text: str, spans: List[Tuple[int, int]]
+) -> List[str]:
+    """Find the most recent Markdown heading for each chunk."""
+    contexts: List[str] = []
+    heading = ""
+    line_start = 0
+
+    for start, _ in spans:
+        while line_start <= start and line_start < len(text):
+            line_end = text.find("\n", line_start)
+            if line_end == -1:
+                line_end = len(text)
+            line = text[line_start:line_end].lstrip()
+            if line.startswith("#"):
+                title = line.lstrip("# ").rstrip("# ").strip()
+                if title:
+                    heading = title
+            line_start = line_end + 1
+        contexts.append(heading)
+
+    return contexts
+
+
 def find_source_files(raw_directory: Path) -> Iterator[Path]:
     """Find supported files no larger than 5 MB under the raw directory.
 
@@ -55,13 +79,22 @@ def read_chunks(
         except OSError:
             continue
 
-        for start, end in chunk_file(str(path), text, max_chunk_size):
+        spans = chunk_file(str(path), text, max_chunk_size)
+        heading_contexts = (
+            _markdown_heading_contexts(text, spans)
+            if path.suffix.lower() == ".md"
+            else [""] * len(spans)
+        )
+        for (start, end), heading_context in zip(spans, heading_contexts):
             source = MinimalSource(
                 file_path=str(path),
                 first_character_index=start,
                 last_character_index=end,
             )
-            yield source, text[start:end]
+            chunk_text = text[start:end]
+            if heading_context:
+                chunk_text = f"{heading_context}\n{chunk_text}"
+            yield source, chunk_text
 
 
 def save_index(
