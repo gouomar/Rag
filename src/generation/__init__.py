@@ -1,1 +1,1 @@
-"""Answer generation package."""
+"""Generation: turn retrieved chunks into an answer."""
