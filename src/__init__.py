@@ -1,1 +1,1 @@
-"""RAG Bonus package."""
+"""RAG system over a codebase."""
