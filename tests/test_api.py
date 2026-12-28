@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from src.api import create_app
 from src.generation import generator
+from src.generation.prompt import NO_SOURCES
 from src.indexing.indexer import index_corpus
 from src.models import MinimalSource
 
@@ -38,7 +39,7 @@ def test_question_without_source_does_not_use_the_model(
     client: TestClient,
 ) -> None:
     reply = client.post("/answer", json={"query": "zzz"}).json()
-    assert reply["answer"] == generator.NO_SOURCES
+    assert reply["answer"] == NO_SOURCES
 
 
 @pytest.mark.parametrize("body, status", [

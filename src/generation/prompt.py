@@ -8,6 +8,7 @@ SYSTEM_PROMPT = (
     "and quote names, commands and values exactly as written. If the sources "
     "do not contain the answer, say so."
 )
+NO_SOURCES = "No source matches this question, so it cannot be answered."
 
 
 def fit_snippets(

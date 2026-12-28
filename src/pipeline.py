@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from tqdm import tqdm
 
 from src.files import write_atomic
+from src.generation.prompt import NO_SOURCES
 from src.models import (
     MinimalAnswer,
     MinimalSearchResults,
@@ -40,17 +41,21 @@ class Pipeline:
 
     def answer(self, result: MinimalSearchResults) -> MinimalAnswer:
         """Answer one question from the sources already found."""
-        # Imported here: a search must not wait for PyTorch.
-        from src.generation.generator import NO_SOURCES, Generator
-
         text = NO_SOURCES
         if result.retrieved_sources:
-            if self._generator is None:
-                self._generator = Generator()
-            text = self._generator.answer(
+            text = self._load_generator().answer(
                 result.question, result.retrieved_sources
             )
         return MinimalAnswer(**result.model_dump(), answer=text)
+
+    def _load_generator(self) -> "Generator":
+        """Load the language model once."""
+        if self._generator is None:
+            # Imported here: a search must not wait for PyTorch.
+            from src.generation.generator import Generator
+
+            self._generator = Generator()
+        return self._generator
 
     def search_dataset(
         self, dataset_path: Path, save_directory: Path, k: int, mode: Mode

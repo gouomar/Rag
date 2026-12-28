@@ -10,7 +10,6 @@ from src.models import MinimalSource
 MODEL_NAME = "Qwen/Qwen3-0.6B"
 CONTEXT_TOKENS = 2000  # tokens of source text given to the model
 MAX_NEW_TOKENS = 256
-NO_SOURCES = "No source matches this question, so it cannot be answered."
 
 
 class Generator:
