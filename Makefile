@@ -1,4 +1,4 @@
-.PHONY: install run debug clean lint lint-strict
+.PHONY: install run debug clean lint lint-strict test bench
 
 install:
 	uv sync
@@ -10,7 +10,7 @@ debug:
 	uv run python -m pdb -m src
 
 clean:
-	find . -type d -name __pycache__ -prune -exec rm -rf {} +
+	find . -path ./.venv -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
 	rm -rf .mypy_cache .pytest_cache
 
 lint:
@@ -20,3 +20,11 @@ lint:
 lint-strict:
 	uv run flake8 .
 	uv run mypy . --strict
+
+test:
+	uv run pytest -q
+
+bench:
+	uv run python -m benchmarks.retrieval
+	uv run python -m benchmarks.speed
+	uv run python -m benchmarks.answers
