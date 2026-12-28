@@ -33,8 +33,12 @@ class Generator:
         snippets = fit_snippets(
             snippets, self._count_tokens, self.context_tokens
         )
+        return self.write(build_messages(question, snippets))
+
+    def write(self, messages: list[dict[str, str]]) -> str:
+        """Return what the model writes after these messages."""
         inputs = self.tokenizer.apply_chat_template(
-            build_messages(question, snippets),
+            messages,
             add_generation_prompt=True,
             enable_thinking=False,
             return_dict=True,
