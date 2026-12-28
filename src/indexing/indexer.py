@@ -1,46 +1,25 @@
-"""Build the index, save it, and load it back."""
+"""Build the index, processing only the files that changed."""
 
 import hashlib
-import pickle
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
-from numpy.typing import NDArray
 from tqdm import tqdm
 
 from src.chunking import STRATEGIES, chunk_file
-from src.files import decode, read_source, write_atomic
+from src.files import decode, read_source
 from src.indexing.bm25 import BM25
+from src.indexing.storage import (
+    Index,
+    IndexedFile,
+    load_files,
+    save_files,
+    save_index,
+)
 from src.indexing.tokenizer import tokenize
 from src.models import MinimalSource
-
-INDEX_FILE = "index.pkl"  # what a search needs
-FILES_FILE = "files.pkl"  # what the next indexing can reuse
-# Change this number when chunking or tokenizing changes, so that work saved
-# by the old code is not reused.
-FORMAT = 1
-
-
-@dataclass
-class IndexedFile:
-    """Everything computed from one file, and from no other file."""
-
-    digest: str
-    sources: list[MinimalSource]
-    word_counts: list[Counter[str]]
-    vectors: NDArray[np.float32] | None = None
-
-
-@dataclass
-class Index:
-    """What a search needs. Entry 5 is the same chunk in every part."""
-
-    sources: list[MinimalSource]
-    bm25: BM25
-    vectors: NDArray[np.float32] | None
 
 
 @dataclass
@@ -81,20 +60,6 @@ def process_file(path: Path, data: bytes, max_chunk_size: int) -> IndexedFile:
         words = tokenize(searchable_text(source, text[start:end]))
         word_counts.append(Counter(words))
     return IndexedFile(hashlib.sha256(data).hexdigest(), sources, word_counts)
-
-
-def load_files(
-    processed_directory: Path, max_chunk_size: int
-) -> dict[str, IndexedFile]:
-    """Load the work of the last run, or {} if it cannot be reused."""
-    try:
-        data = (processed_directory / FILES_FILE).read_bytes()
-        settings, files = pickle.loads(data)
-    except Exception:  # missing or damaged: only costs a full rebuild
-        return {}
-    if settings != (FORMAT, max_chunk_size):
-        return {}
-    return dict(files)
 
 
 def update_files(
@@ -157,11 +122,6 @@ def build_index(files: dict[str, IndexedFile], semantic: bool) -> Index:
     return Index(sources, bm25, vectors)
 
 
-def save_pickle(path: Path, value: Any) -> None:
-    """Save a Python object in one step."""
-    write_atomic(path, pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
-
-
 def index_corpus(
     raw_directory: Path,
     processed_directory: Path,
@@ -182,23 +142,6 @@ def index_corpus(
         add_vectors(files)
     index = build_index(files, semantic)
 
-    save_pickle(processed_directory / INDEX_FILE, index)
-    save_pickle(
-        processed_directory / FILES_FILE, ((FORMAT, max_chunk_size), files)
-    )
+    save_index(processed_directory, index)
+    save_files(processed_directory, max_chunk_size, files)
     return IndexReport(len(index.sources), len(files), processed)
-
-
-def load_index(processed_directory: Path) -> Index:
-    """Load the saved index.
-
-    A pickle can run code when it is loaded: only load your own.
-    """
-    data = (processed_directory / INDEX_FILE).read_bytes()
-    try:
-        index = pickle.loads(data)
-    except Exception as error:  # a damaged pickle can raise anything
-        raise ValueError("the index is damaged, run index again") from error
-    if not isinstance(index, Index):
-        raise ValueError("the index is not valid, run index again")
-    return index

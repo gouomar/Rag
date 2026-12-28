@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Literal, get_args
 import numpy as np
 from numpy.typing import NDArray
 
-from src.indexing.indexer import INDEX_FILE, Index, load_index
+from src.indexing.storage import INDEX_FILE, Index, load_index
 from src.indexing.tokenizer import tokenize
 from src.models import MinimalSource
 from src.retrieval.cache import QueryCache

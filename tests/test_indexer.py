@@ -6,12 +6,8 @@ from pathlib import Path
 import pytest
 
 from src.files import decode, read_source
-from src.indexing.indexer import (
-    INDEX_FILE,
-    find_source_files,
-    index_corpus,
-    load_index,
-)
+from src.indexing.indexer import find_source_files, index_corpus
+from src.indexing.storage import INDEX_FILE, load_index
 
 
 def test_unknown_file_types_are_skipped(raw: Path) -> None:
