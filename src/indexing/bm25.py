@@ -1,78 +1,64 @@
-"""Tokenize chunks and build the lexical BM25 index."""
+"""BM25: score every chunk against a question."""
 
-import re
-from typing import Iterator, List, Optional, Tuple
+import math
+from collections import Counter, defaultdict
 
-from rank_bm25 import BM25Okapi
+import numpy as np
+from numpy.typing import NDArray
 
-from src.models import MinimalSource
-
-
-def tokenize(text: str) -> List[str]:
-    """Split words and identifiers, keeping both parts and joined names."""
-    tokens: List[str] = []
-    for word in re.findall(r"[A-Za-z0-9]+", text):
-        # Split "asyncEngine" and "LLMEngine" into their word parts.
-        split = re.sub(r"([a-z])([A-Z])", r"\1 \2", word)
-        split = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", split)
-        parts = split.lower().split()
-        tokens.extend(parts)
-        if len(parts) > 1:
-            tokens.append(word.lower())
-    return tokens
+# Standard values, not tuned on the public questions.
+K1 = 1.5  # how fast repeating a word stops counting
+B = 0.75  # how much long chunks are penalised
 
 
-# NOTES: tokenize("AsyncLLMEngine")
-#
-# 1. findall   -> grab letter/digit runs      ['AsyncLLMEngine']
-# 2. ([a-z])([A-Z])        small|Capital      'Async LLMEngine'
-# 3. ([A-Z])([A-Z][a-z])   end of acronym     'Async LLM Engine'
-# 4. lower().split()                          ['async', 'llm', 'engine']
-# 5. extend(parts)         add the pieces
-# 6. len(parts) > 1        was it split? yes, so also add the joined name
-#                          (if only 1 part, it would be a duplicate)
-#
-# Result: ['async', 'llm', 'engine', 'asyncllmengine']
-#
-# Regex: [a-z] small letter | [A-Z] capital | + one or more
-#        ( ) remember a piece | \1 \2 paste back group 1 / 2
+class BM25:
+    """An inverted index: word -> the chunks that contain it, with a weight.
 
+    weight = idf * count * (K1 + 1) / (count + penalty)
+    penalty = K1 * (1 - B + B * length / average length)
+    idf = log(1 + (chunks - containing + 0.5) / (containing + 0.5))
 
-def build_bm25(
-    chunks: Iterator[Tuple[MinimalSource, str]],
-) -> Tuple[List[MinimalSource], Optional[BM25Okapi]]:
-    """Build BM25 data and matching source locations from text chunks.
-
-    Source locations and tokenized chunks are appended together, keeping their
-    order aligned. Chunk text is only used here and is not returned.
+    Nothing in a weight depends on the question, so all of them are computed
+    when indexing. A search only adds up the weights of the question's words.
     """
-    sources: List[MinimalSource] = []
-    corpus: List[List[str]] = []
 
-    for source, text in chunks:
-        tokens = tokenize(text)
-        if tokens:
-            sources.append(source)
-            corpus.append(tokens)
+    def __init__(self, word_counts: list[Counter[str]]) -> None:
+        """Compute the weights. word_counts[5] holds the words of chunk 5."""
+        self.size = len(word_counts)
+        lengths = [counts.total() for counts in word_counts]
+        average = sum(lengths) / max(self.size, 1) or 1.0
+        penalties = [K1 * (1 - B + B * size / average) for size in lengths]
 
-    if not corpus:
-        return sources, None
-    return sources, BM25Okapi(corpus)
+        postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for chunk, counts in enumerate(word_counts):
+            for word, count in counts.items():
+                postings[word].append((chunk, count))
 
+        # All the words share two long arrays; ranges tells where each word is.
+        # Two arrays load from disk much faster than one small list per word.
+        chunks: list[int] = []
+        weights: list[float] = []
+        self.ranges: dict[str, tuple[int, int]] = {}
+        for word, entries in postings.items():
+            containing = len(entries)
+            idf = math.log(
+                1 + (self.size - containing + 0.5) / (containing + 0.5)
+            )
+            start = len(chunks)
+            for chunk, count in entries:
+                chunks.append(chunk)
+                weights.append(
+                    idf * count * (K1 + 1) / (count + penalties[chunk])
+                )
+            self.ranges[word] = (start, len(chunks))
+        self.chunks = np.array(chunks, dtype=np.int32)
+        self.weights = np.array(weights, dtype=np.float32)
 
-def search_bm25(
-    query: str,
-    sources: List[MinimalSource],
-    bm25: Optional[BM25Okapi],
-    k: int,
-) -> List[MinimalSource]:
-    """Return the top-k source locations with a positive BM25 score."""
-    tokens = tokenize(query)
-    if not tokens or k <= 0 or bm25 is None:
-        return []
-
-    scores = bm25.get_scores(tokens)
-    ranked = sorted(
-        range(len(scores)), key=lambda index: scores[index], reverse=True
-    )
-    return [sources[index] for index in ranked[:k] if scores[index] > 0]
+    def scores(self, words: list[str]) -> NDArray[np.float32]:
+        """Return one score per chunk. 0 means that no word matches."""
+        scores = np.zeros(self.size, dtype=np.float32)
+        for word in words:
+            start, end = self.ranges.get(word, (0, 0))
+            # A chunk appears once per word, so += never misses one.
+            scores[self.chunks[start:end]] += self.weights[start:end]
+        return scores
