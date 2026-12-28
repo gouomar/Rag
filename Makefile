@@ -27,4 +27,6 @@ test:
 bench:
 	uv run python -m benchmarks.retrieval
 	uv run python -m benchmarks.speed
+	uv run python -m benchmarks.modes
+	uv run python -m benchmarks.paraphrases
 	uv run python -m benchmarks.answers
