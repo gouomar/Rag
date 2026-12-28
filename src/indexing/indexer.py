@@ -1,189 +1,204 @@
-"""Find files that the indexer can read and chunk."""
+"""Build the index, save it, and load it back."""
 
-import json
+import hashlib
 import pickle
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import Any
 
-from rank_bm25 import BM25Okapi
+import numpy as np
+from numpy.typing import NDArray
 from tqdm import tqdm
 
-from src.chunking import chunk_file
-from src.indexing.bm25 import build_bm25, search_bm25
-from src.models import (
-    MinimalSearchResults,
-    MinimalSource,
-    RagDataset,
-    StudentSearchResults,
-)
+from src.chunking import STRATEGIES, chunk_file
+from src.files import decode, read_source, write_atomic
+from src.indexing.bm25 import BM25
+from src.indexing.tokenizer import tokenize
+from src.models import MinimalSource
 
-_SUPPORTED_EXTENSIONS = (".py", ".md", ".rst", ".txt")
-_MAX_FILE_SIZE = 5 * 1024 * 1024
-
-
-def _markdown_heading_contexts(
-    text: str, spans: List[Tuple[int, int]]
-) -> List[str]:
-    """Find the most recent Markdown heading for each chunk."""
-    contexts: List[str] = []
-    heading = ""
-    line_start = 0
-
-    for start, _ in spans:
-        while line_start <= start and line_start < len(text):
-            line_end = text.find("\n", line_start)
-            if line_end == -1:
-                line_end = len(text)
-            line = text[line_start:line_end].lstrip()
-            if line.startswith("#"):
-                title = line.lstrip("# ").rstrip("# ").strip()
-                if title:
-                    heading = title
-            line_start = line_end + 1
-        contexts.append(heading)
-
-    return contexts
+INDEX_FILE = "index.pkl"  # what a search needs
+FILES_FILE = "files.pkl"  # what the next indexing can reuse
+# Change this number when chunking or tokenizing changes, so that work saved
+# by the old code is not reused.
+FORMAT = 1
 
 
-def find_source_files(raw_directory: Path) -> Iterator[Path]:
-    """Find supported files no larger than 5 MB under the raw directory.
+@dataclass
+class IndexedFile:
+    """Everything computed from one file, and from no other file."""
 
-    The indexer skips other files so a large or irrelevant file cannot stop
-    indexing. Returned paths stay relative when raw_directory is relative.
-    """
-    for path in raw_directory.rglob("*"):
-        if (
-            not path.is_file()
-            or path.suffix.lower() not in _SUPPORTED_EXTENSIONS
-        ):
-            continue
-        try:
-            if path.stat().st_size <= _MAX_FILE_SIZE:
-                yield path
-        except OSError:
-            continue
+    digest: str
+    sources: list[MinimalSource]
+    word_counts: list[Counter[str]]
+    vectors: NDArray[np.float32] | None = None
 
 
-def read_chunks(
-    raw_directory: Path, max_chunk_size: int
-) -> Iterator[Tuple[MinimalSource, str]]:
-    """Read supported files and yield each chunk with its location.
+@dataclass
+class Index:
+    """What a search needs. Entry 5 is the same chunk in every part."""
 
-    Chunk text is yielded for building BM25, then can be discarded. File paths
-    stay relative when raw_directory is relative, matching the corpus layout.
-    """
-    source_files = list(find_source_files(raw_directory))
-    for path in tqdm(source_files, desc="Indexing files"):
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
+    sources: list[MinimalSource]
+    bm25: BM25
+    vectors: NDArray[np.float32] | None
 
-        spans = chunk_file(str(path), text, max_chunk_size)
-        heading_contexts = (
-            _markdown_heading_contexts(text, spans)
-            if path.suffix.lower() == ".md"
-            else [""] * len(spans)
+
+@dataclass
+class IndexReport:
+    """What one indexing run did."""
+
+    chunks: int
+    files: int
+    files_processed: int
+
+
+def find_source_files(raw_directory: Path) -> list[Path]:
+    """List the files we know how to chunk, in a stable order."""
+    return sorted(
+        path
+        for path in raw_directory.rglob("*")
+        if path.suffix.lower() in STRATEGIES and path.is_file()
+    )
+
+
+def searchable_text(source: MinimalSource, text: str) -> str:
+    """Add the file path to a chunk: questions often name the module."""
+    return f"{source.file_path}\n{text}"
+
+
+def process_file(path: Path, data: bytes, max_chunk_size: int) -> IndexedFile:
+    """Chunk one file and count the words of each chunk."""
+    text = decode(data)
+    sources = []
+    word_counts = []
+    for start, end in chunk_file(str(path), text, max_chunk_size):
+        source = MinimalSource(
+            file_path=str(path),
+            first_character_index=start,
+            last_character_index=end,
         )
-        for (start, end), heading_context in zip(spans, heading_contexts):
-            source = MinimalSource(
-                file_path=str(path),
-                first_character_index=start,
-                last_character_index=end,
-            )
-            chunk_text = text[start:end]
-            if heading_context:
-                chunk_text = f"{heading_context}\n{chunk_text}"
-            yield source, chunk_text
+        sources.append(source)
+        words = tokenize(searchable_text(source, text[start:end]))
+        word_counts.append(Counter(words))
+    return IndexedFile(hashlib.sha256(data).hexdigest(), sources, word_counts)
 
 
-def save_index(
-    sources: List[MinimalSource],
-    bm25: Optional[BM25Okapi],
-    processed_directory: Path,
-) -> None:
-    """Save source locations and BM25 data in matching order."""
-    processed_directory.mkdir(parents=True, exist_ok=True)
-
-    with (processed_directory / "index.json").open(
-        "w", encoding="utf-8"
-    ) as file:
-        json.dump([source.model_dump() for source in sources], file, indent=2)
-
-    with (processed_directory / "bm25.pkl").open("wb") as file:
-        pickle.dump(bm25, file)
+def load_files(
+    processed_directory: Path, max_chunk_size: int
+) -> dict[str, IndexedFile]:
+    """Load the work of the last run, or {} if it cannot be reused."""
+    try:
+        data = (processed_directory / FILES_FILE).read_bytes()
+        settings, files = pickle.loads(data)
+    except Exception:  # missing or damaged: only costs a full rebuild
+        return {}
+    if settings != (FORMAT, max_chunk_size):
+        return {}
+    return dict(files)
 
 
-def load_index(
-    processed_directory: Path,
-) -> Tuple[List[MinimalSource], Optional[BM25Okapi]]:
-    """Load the source locations and matching BM25 data."""
-    with (processed_directory / "index.json").open(encoding="utf-8") as file:
-        sources = [
-            MinimalSource.model_validate(item) for item in json.load(file)
-        ]
+def update_files(
+    raw_directory: Path, known: dict[str, IndexedFile], max_chunk_size: int
+) -> tuple[dict[str, IndexedFile], int]:
+    """Process new and changed files, and reuse the others.
 
-    with (processed_directory / "bm25.pkl").open("rb") as file:
-        bm25 = pickle.load(file)
+    Deleted files disappear by themselves: only files found now are kept.
+    Returns the files, and how many had to be processed.
+    """
+    files = {}
+    processed = 0
+    for path in tqdm(find_source_files(raw_directory), desc="Indexing"):
+        data = path.read_bytes()
+        entry = known.get(str(path))
+        if entry is None or entry.digest != hashlib.sha256(data).hexdigest():
+            entry = process_file(path, data, max_chunk_size)
+            processed += 1
+        files[str(path)] = entry
+    return files, processed
 
-    if bm25 is not None and len(sources) != bm25.corpus_size:
-        raise ValueError("Index files do not match; rebuild the index")
-    return sources, bm25
+
+def add_vectors(files: dict[str, IndexedFile]) -> None:
+    """Embed the chunks of every file that has no vectors yet."""
+    missing = [entry for entry in files.values() if entry.vectors is None]
+    texts = [
+        searchable_text(source, read_source(source))
+        for entry in missing
+        for source in entry.sources
+    ]
+    if not texts:
+        return
+    # Imported here: a BM25-only run must not load PyTorch.
+    from src.retrieval.embeddings import Embedder
+
+    vectors = Embedder().embed(texts, show_progress=True)
+    start = 0
+    for entry in missing:
+        end = start + len(entry.sources)
+        entry.vectors = vectors[start:end].copy()
+        start = end
+
+
+def build_index(files: dict[str, IndexedFile], semantic: bool) -> Index:
+    """Join the files into one index.
+
+    BM25 is always recomputed: its averages depend on every file, so one
+    changed file changes all the weights.
+    """
+    entries = list(files.values())
+    sources = [source for entry in entries for source in entry.sources]
+    if not sources:
+        raise ValueError("no text to index in the raw directory")
+    bm25 = BM25([counts for entry in entries for counts in entry.word_counts])
+    vectors = None
+    if semantic:
+        vectors = np.concatenate(
+            [e.vectors for e in entries if e.vectors is not None and e.sources]
+        )
+    return Index(sources, bm25, vectors)
+
+
+def save_pickle(path: Path, value: Any) -> None:
+    """Save a Python object in one step."""
+    write_atomic(path, pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
 
 
 def index_corpus(
     raw_directory: Path,
     processed_directory: Path,
     max_chunk_size: int = 2000,
-) -> int:
-    """Build and save the BM25 index; return the number of indexed chunks."""
-    if max_chunk_size <= 0:
-        raise ValueError("max_chunk_size must be positive")
-    if not raw_directory.is_dir():
-        raise FileNotFoundError(f"Raw directory not found: {raw_directory}")
+    semantic: bool = False,
+    full: bool = False,
+) -> IndexReport:
+    """Build and save the index, processing only what changed.
 
-    sources, bm25 = build_bm25(read_chunks(raw_directory, max_chunk_size))
-    save_index(sources, bm25, processed_directory)
-    return len(sources)
-
-
-def search_index(
-    query: str, k: int, processed_directory: Path
-) -> List[MinimalSource]:
-    """Load the saved index and search one query."""
-    if not query.strip() or k <= 0:
-        return []
-    sources, bm25 = load_index(processed_directory)
-    return search_bm25(query, sources, bm25, k)
-
-
-def search_dataset_file(
-    dataset_path: Path,
-    save_directory: Path,
-    processed_directory: Path,
-    k: int = 5,
-) -> Path:
-    """ The CLI needs one search output for a whole question dataset.
-    Load the index once, search each question, and save the results JSON.
+    full=True ignores the work saved by the last run.
     """
-    dataset = RagDataset.model_validate_json(
-        dataset_path.read_text(encoding="utf-8")
+    if not raw_directory.is_dir():
+        raise FileNotFoundError(f"raw directory not found: {raw_directory}")
+
+    known = {} if full else load_files(processed_directory, max_chunk_size)
+    files, processed = update_files(raw_directory, known, max_chunk_size)
+    if semantic:
+        add_vectors(files)
+    index = build_index(files, semantic)
+
+    save_pickle(processed_directory / INDEX_FILE, index)
+    save_pickle(
+        processed_directory / FILES_FILE, ((FORMAT, max_chunk_size), files)
     )
-    sources, bm25 = load_index(processed_directory)
-    results: List[MinimalSearchResults] = []
+    return IndexReport(len(index.sources), len(files), processed)
 
-    for question in tqdm(dataset.rag_questions, desc="Searching questions"):
-        retrieved = search_bm25(question.question, sources, bm25, k)
-        results.append(
-            MinimalSearchResults(
-                question_id=question.question_id,
-                question=question.question,
-                retrieved_sources=retrieved,
-            )
-        )
 
-    output = StudentSearchResults(search_results=results, k=k)
-    save_directory.mkdir(parents=True, exist_ok=True)
-    output_path = save_directory / dataset_path.name
-    output_path.write_text(output.model_dump_json(indent=2), encoding="utf-8")
-    return output_path
+def load_index(processed_directory: Path) -> Index:
+    """Load the saved index.
+
+    A pickle can run code when it is loaded: only load your own.
+    """
+    data = (processed_directory / INDEX_FILE).read_bytes()
+    try:
+        index = pickle.loads(data)
+    except Exception as error:  # a damaged pickle can raise anything
+        raise ValueError("the index is damaged, run index again") from error
+    if not isinstance(index, Index):
+        raise ValueError("the index is not valid, run index again")
+    return index
