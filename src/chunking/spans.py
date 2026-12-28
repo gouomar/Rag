@@ -1,9 +1,29 @@
-r"""Span helpers: pair cuts, split oversized spans, merge tiny ones.
+r"""Span helpers: find cuts, pair them, split big spans, merge tiny ones.
 
 A span is (start, end): the chunk is text[start:end].
 """
 
+from collections.abc import Callable
+
 Span = tuple[int, int]
+
+
+def find_cuts(text: str, starts_chunk: Callable[[str], bool]) -> list[int]:
+    r"""Return 0, the start of each line that opens a chunk, and the end.
+
+    Used by: chunk_python and chunk_markdown, each with its own rule.
+
+    >>> find_cuts("# A\nhi\n# B\n", lambda line: line.startswith("#"))
+    [0, 7, 11]
+    """
+    cuts = [0]
+    pos = 0  # where the current line starts
+    for line in text.splitlines(keepends=True):
+        if pos > 0 and starts_chunk(line):  # 0 is already in cuts
+            cuts.append(pos)
+        pos += len(line)
+    cuts.append(len(text))
+    return cuts
 
 
 def merge_spans(spans: list[Span], max_size: int) -> list[Span]:
