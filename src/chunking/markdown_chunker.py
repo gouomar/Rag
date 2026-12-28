@@ -1,35 +1,24 @@
-"""Split Markdown and text into heading-based character spans."""
+r"""Markdown and plain text strategy: cut at headings."""
 
-from typing import List
-
-from src.chunking.spans import Span, merge_spans, split_by_lines
+from src.chunking.spans import Span, cuts_to_spans
 
 
-def chunk_markdown(text: str, max_chunk_size: int) -> List[Span]:
-    """Make bounded chunks for Markdown and text files.
+def chunk_markdown(text: str, max_chunk_size: int) -> list[Span]:
+    r"""Find where headings start, then build the spans.
 
-    Headings keep related text together for better search matches. Oversized
-    sections are split by lines, then merge_spans joins neighboring pieces when
-    they still fit the size limit, avoiding unnecessarily small chunks.
+    Used by: chunk_file, for .md and .txt files.
+
+    >>> chunk_markdown("# A\nhi\n## B\nyo\n", 10)
+    [(0, 7), (7, 15)]
+    >>> chunk_markdown("no heading\n", 20)
+    [(0, 11)]
     """
-    if max_chunk_size <= 0:
-        raise ValueError("max_chunk_size must be positive")
-    if not text:
-        return []
-
     cuts = [0]
-    position = 0
+    pos = 0  # where the current line starts
     for line in text.splitlines(keepends=True):
-        if position and line.lstrip().startswith("#"):
-            cuts.append(position)
-        position += len(line)
+        # A heading starts with "#". pos > 0: 0 is already in cuts.
+        if pos > 0 and line.startswith("#"):
+            cuts.append(pos)
+        pos += len(line)
     cuts.append(len(text))
-
-    spans: List[Span] = []
-    for start, end in zip(cuts, cuts[1:]):
-        if end - start <= max_chunk_size:
-            spans.append((start, end))
-        else:
-            spans.extend(split_by_lines(text, start, end, max_chunk_size))
-
-    return merge_spans(spans, max_chunk_size)
+    return cuts_to_spans(text, cuts, max_chunk_size)

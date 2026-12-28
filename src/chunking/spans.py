@@ -1,41 +1,79 @@
-"""Span helpers: split oversized blocks and merge tiny neighbors."""
+r"""Span helpers: pair cuts, split oversized spans, merge tiny ones.
 
-from typing import List, Tuple
+A span is (start, end): the chunk is text[start:end].
+"""
 
-Span = Tuple[int, int]
+Span = tuple[int, int]
+
+
+def merge_spans(spans: list[Span], max_size: int) -> list[Span]:
+    """Merge neighbouring spans while the result fits in max_size.
+
+    >>> merge_spans([(0, 11), (11, 34), (34, 56)], 40)
+    [(0, 34), (34, 56)]
+    >>> merge_spans([(0, 11), (11, 34), (34, 56)], 30)
+    [(0, 11), (11, 34), (34, 56)]
+    >>> merge_spans([], 30)
+    []
+    """
+    merged: list[Span] = []
+    for start, end in spans:
+        if merged and end - merged[-1][0] <= max_size:
+            merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+
+    return merged
 
 
 def split_by_lines(
     text: str, start: int, end: int, max_size: int
-) -> List[Span]:
-    """A block or line over max_size makes the whole output invalid.
-    Walks lines keeping newlines, hard-cuts huge lines, then merges.
-    """
-    if max_size <= 0:
-        raise ValueError("max_size must be positive")
+) -> list[Span]:
+    r"""Split one span that is too big, cutting between lines.
 
-    spans: List[Span] = []
-    pos = start
+    Why: merge_spans can only make spans bigger, never smaller.
+    Used by: cuts_to_spans, for each span longer than max_size.
+    start and end are positions in the whole file, and so are the results.
+
+    >>> split_by_lines("aaaa\nbbbb\ncccc\n", 0, 15, 10)
+    [(0, 10), (10, 15)]
+    >>> split_by_lines("aaaa\nbbbb\ncccc\n", 5, 15, 5)
+    [(5, 10), (10, 15)]
+    >>> split_by_lines("abcdefgh", 0, 8, 3)
+    [(0, 3), (3, 6), (6, 8)]
+    """
+    spans: list[Span] = []
+    pos = start  # position in the whole file, so we don't begin at 0
     for line in text[start:end].splitlines(keepends=True):
         line_end = pos + len(line)
-        # Hard-cut a single line if it exceeds max_size on its own.
-        while pos + max_size < line_end:
+        # Rare: the line alone is too big, so cut pieces of max_size from it.
+        while line_end - pos > max_size:
             spans.append((pos, pos + max_size))
             pos += max_size
+        # The line, or what is left of it.
         spans.append((pos, line_end))
         pos = line_end
+    # One span per line is too small: group them.
     return merge_spans(spans, max_size)
 
 
-def merge_spans(spans: List[Span], max_size: int) -> List[Span]:
-    """ Avoids tiny 1-line chunks (like imports) that lack search context.
-    Glues adjacent spans together while end - prev_start <= max_size.
+def cuts_to_spans(text: str, cuts: list[int], max_size: int) -> list[Span]:
+    r"""Turn cut positions into spans that all fit in max_size.
+
+    Used by: chunk_python and chunk_markdown, once they know where to cut.
+    cuts goes from 0 to len(text), in increasing order.
+
+    >>> cuts_to_spans("aaaa\nbbbb\ncccc\n", [0, 5, 10, 15], 10)
+    [(0, 10), (10, 15)]
+    >>> cuts_to_spans("aaaa\nbbbb\ncccc\n", [0, 15], 10)
+    [(0, 10), (10, 15)]
     """
-    merged: List[Span] = []
-    for start, end in spans:
-        # Contiguous spans: total merged length is end - prev_start.
-        if merged and (end - merged[-1][0]) <= max_size:
-            merged[-1] = (merged[-1][0], end)
+    spans: list[Span] = []
+    # Pair each cut with the next: [0, 11, 34] -> (0, 11), (11, 34).
+    for start, end in zip(cuts, cuts[1:]):
+        if end - start <= max_size:
+            spans.append((start, end))
         else:
-            merged.append((start, end))
-    return merged
+            # Too big: add all the smaller spans it is split into.
+            spans.extend(split_by_lines(text, start, end, max_size))
+    return merge_spans(spans, max_size)

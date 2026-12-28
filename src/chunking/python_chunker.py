@@ -1,36 +1,26 @@
-"""Simple line-scan Python chunker: cuts at def, async def, and class."""
+r"""Python strategy: cut at def, async def and class."""
 
-from typing import List
-
-from src.chunking.spans import Span, merge_spans, split_by_lines
+from src.chunking.spans import Span, cuts_to_spans
 
 _PREFIXES = ("def ", "async def ", "class ")
 
 
-def chunk_python(text: str, max_chunk_size: int) -> List[Span]:
-    """Why: Keeps functions/classes intact so BM25 matches names and bodies.
-    How: Cuts at def/async def/class, splits big blocks, merges tiny ones.
-    """
-    if max_chunk_size <= 0:
-        raise ValueError("max_chunk_size must be positive")
-    if not text:
-        return []
+def chunk_python(text: str, max_chunk_size: int) -> list[Span]:
+    r"""Find where functions and classes start, then build the spans.
 
-    cuts: List[int] = [0]
-    pos = 0
+    Used by: chunk_file, for .py files.
+
+    >>> chunk_python("import os\n\ndef a():\n    return 1\n", 25)
+    [(0, 11), (11, 33)]
+    >>> chunk_python("def a():\n    return 1\n", 25)
+    [(0, 22)]
+    """
+    cuts = [0]
+    pos = 0  # where the current line starts
     for line in text.splitlines(keepends=True):
-        # lstrip catches indented methods too; pos > 0 avoids duplicate 0.
-        if pos > 0 and line.lstrip(" \t").startswith(_PREFIXES):
+        # lstrip: methods are indented. pos > 0: 0 is already in cuts.
+        if pos > 0 and line.lstrip().startswith(_PREFIXES):
             cuts.append(pos)
         pos += len(line)
     cuts.append(len(text))
-
-    # Pair adjacent cuts: [0, 18, 50] -> (0, 18), (18, 50).
-    spans: List[Span] = []
-    for start, end in zip(cuts, cuts[1:]):
-        if (end - start) <= max_chunk_size:
-            spans.append((start, end))
-        else:
-            spans.extend(split_by_lines(text, start, end, max_chunk_size))
-
-    return merge_spans(spans, max_chunk_size)
+    return cuts_to_spans(text, cuts, max_chunk_size)
